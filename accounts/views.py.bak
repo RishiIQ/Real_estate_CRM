@@ -1,0 +1,431 @@
+from django.db import transaction
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
+from rest_framework import generics, status
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from .models import (
+    AuditLog,
+    Booking,
+    BookingDocument,
+    CancellationRefund,
+    Company,
+    Lead,
+    PaymentRecord,
+    ProjectPolicy,
+    Unit,
+    User,
+    normalize_indian_mobile,
+)
+from .permissions import HasCRMPermission, IsCompanyAdmin, IsCompanyAdminOrManager, apply_crm_scope_queryset
+from .serializers import (
+    BookingDocumentSerializer,
+    BookingSerializer,
+    CancellationRefundSerializer,
+    CompanySerializer,
+    LeadSerializer,
+    PaymentRecordSerializer,
+    ProjectPolicySerializer,
+    UnitSerializer,
+)
+
+
+def log_audit(request, module: str, action: str, entity_type: str, entity_id: str, before=None, after=None):
+    user = getattr(request, "user", None)
+    company = getattr(user, "company", None) if user and user.is_authenticated else None
+    if not company:
+        return
+    AuditLog.objects.create(
+        company=company,
+        actor=user if user and user.is_authenticated else None,
+        module=module,
+        action=action,
+        entity_type=entity_type,
+        entity_id=str(entity_id),
+        before_state=before or {},
+        after_state=after or {},
+        ip_address=request.META.get("REMOTE_ADDR") if request else None,
+    )
+
+
+class TenantScopedMixin:
+    def get_company(self) -> Company | None:
+        return getattr(self.request.user, "company", None)
+
+    def scope_queryset(self, qs, module: str, action: str = "read"):
+        company = self.get_company()
+        if not company and not self.request.user.is_superuser:
+            return qs.none()
+        if company:
+            qs = qs.filter(company=company)
+        scope = self.request.user.has_crm_permission(module, action)
+        return apply_crm_scope_queryset(qs, self.request.user, scope)
+
+
+class CompanyDetailUpdateView(TenantScopedMixin, APIView):
+    permission_classes = [IsAuthenticated, HasCRMPermission]
+    crm_module = "users"
+    crm_action = "read"
+
+    def get(self, request):
+        company = self.get_company()
+        if not company:
+            return Response({"detail": "No company associated with user."}, status=status.HTTP_404_NOT_FOUND)
+        return Response(CompanySerializer(company).data)
+
+    def patch(self, request):
+        if not (request.user.is_superuser or request.user.role in {User.Role.ADMIN, User.Role.SUPER_ADMIN}):
+            return Response({"detail": "Only Admin can update company profile details."}, status=status.HTTP_403_FORBIDDEN)
+        company = self.get_company()
+        if not company:
+            return Response({"detail": "No company associated with user."}, status=status.HTTP_404_NOT_FOUND)
+        before = {"name": company.name, "gstin": company.gstin, "rera_number": company.rera_number}
+        serializer = CompanySerializer(company, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        updated = serializer.save()
+        log_audit(request, "users", "update", "Company", updated.id, before=before, after={"name": updated.name})
+        return Response(CompanySerializer(updated).data)
+
+
+class ProjectPolicyListCreateView(TenantScopedMixin, generics.ListCreateAPIView):
+    serializer_class = ProjectPolicySerializer
+    permission_classes = [IsAuthenticated, HasCRMPermission]
+    crm_module = "gst"
+
+    def get_queryset(self):
+        return self.scope_queryset(ProjectPolicy.objects.all(), "gst", "read")
+
+    def perform_create(self, serializer):
+        company = self.get_company()
+        policy = serializer.save(company=company)
+        log_audit(self.request, "gst", "create", "ProjectPolicy", policy.id, after={"project_name": policy.project_name})
+
+
+class ProjectPolicyDetailView(TenantScopedMixin, generics.RetrieveUpdateDestroyAPIView):
+    serializer_class = ProjectPolicySerializer
+    permission_classes = [IsAuthenticated, HasCRMPermission]
+    crm_module = "gst"
+
+    def get_queryset(self):
+        return self.scope_queryset(ProjectPolicy.objects.all(), "gst", "read")
+
+    def perform_update(self, serializer):
+        policy = serializer.save()
+        log_audit(self.request, "gst", "update", "ProjectPolicy", policy.id, after={"project_name": policy.project_name})
+
+
+class LeadListCreateView(TenantScopedMixin, generics.ListCreateAPIView):
+    serializer_class = LeadSerializer
+    permission_classes = [IsAuthenticated, HasCRMPermission]
+    crm_module = "leads"
+
+    def get_queryset(self):
+        qs = self.scope_queryset(Lead.objects.select_related("team", "assigned_to"), "leads", "read")
+        stage = self.request.query_params.get("stage")
+        source = self.request.query_params.get("source")
+        temperature = self.request.query_params.get("temperature")
+        if stage:
+            qs = qs.filter(stage=stage)
+        if source:
+            qs = qs.filter(source__iexact=source)
+        if temperature:
+            qs = qs.filter(temperature=temperature)
+        return qs
+
+    def create(self, request, *args, **kwargs):
+        company = self.get_company()
+        raw_phone = request.data.get("phone", "")
+        phone = normalize_indian_mobile(raw_phone) if raw_phone else ""
+
+        if company and phone:
+            existing = Lead.objects.filter(company=company, phone=phone).first()
+            if existing:
+                # Duplicate partner lead returns only "Already registered" without exposing details
+                if request.user.role == User.Role.CHANNEL_PARTNER:
+                    return Response({"detail": "Already registered"}, status=status.HTTP_409_CONFLICT)
+                return Response(
+                    {
+                        "detail": "Duplicate mobile number detected.",
+                        "duplicate_warning": True,
+                        "existing_lead_id": existing.id,
+                        "existing_stage": existing.stage,
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
+
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        assigned_user = serializer.validated_data.get("assigned_to")
+        if not assigned_user and request.user.role == User.Role.SALES_EXECUTIVE:
+            assigned_user = request.user
+        partner_id = request.user.id if request.user.role == User.Role.CHANNEL_PARTNER else serializer.validated_data.get("partner_id")
+        lock_days = company.settings.partner_lock_default_days if company and hasattr(company, "settings") else 60
+        lock_expires_at = timezone.now() + timezone.timedelta(days=lock_days) if partner_id else None
+
+        lead = serializer.save(
+            company=company,
+            assigned_to=assigned_user,
+            partner_id=partner_id,
+            lock_expires_at=lock_expires_at,
+        )
+        log_audit(request, "leads", "create", "Lead", lead.id, after={"code": lead.code, "stage": lead.stage})
+        return Response(LeadSerializer(lead).data, status=status.HTTP_201_CREATED)
+
+
+class LeadDetailView(TenantScopedMixin, generics.RetrieveUpdateDestroyAPIView):
+    serializer_class = LeadSerializer
+    permission_classes = [IsAuthenticated, HasCRMPermission]
+    crm_module = "leads"
+
+    def get_queryset(self):
+        return self.scope_queryset(Lead.objects.select_related("team", "assigned_to"), "leads", "read")
+
+    def perform_update(self, serializer):
+        before_stage = self.get_object().stage
+        lead = serializer.save()
+        log_audit(
+            self.request,
+            "leads",
+            "update",
+            "Lead",
+            lead.id,
+            before={"stage": before_stage},
+            after={"stage": lead.stage, "disposition_reason": lead.disposition_reason},
+        )
+
+
+class UnitListCreateView(TenantScopedMixin, generics.ListCreateAPIView):
+    serializer_class = UnitSerializer
+    permission_classes = [IsAuthenticated, HasCRMPermission]
+    crm_module = "projects"
+
+    def get_queryset(self):
+        qs = self.scope_queryset(Unit.objects.select_related("blocked_by"), "projects", "read")
+        unit_status = self.request.query_params.get("status")
+        project_name = self.request.query_params.get("project_name")
+        tower_name = self.request.query_params.get("tower_name")
+        if unit_status:
+            qs = qs.filter(status=unit_status)
+        if project_name:
+            qs = qs.filter(project_name=project_name)
+        if tower_name:
+            qs = qs.filter(tower_name=tower_name)
+        return qs
+
+    def perform_create(self, serializer):
+        company = self.get_company()
+        unit = serializer.save(company=company)
+        log_audit(self.request, "projects", "create", "Unit", unit.id, after={"unit_code": unit.unit_code})
+
+
+class UnitDetailView(TenantScopedMixin, generics.RetrieveUpdateDestroyAPIView):
+    serializer_class = UnitSerializer
+    permission_classes = [IsAuthenticated, HasCRMPermission]
+    crm_module = "projects"
+
+    def get_queryset(self):
+        return self.scope_queryset(Unit.objects.select_related("blocked_by"), "projects", "read")
+
+
+class UnitBlockActionView(TenantScopedMixin, APIView):
+    permission_classes = [IsAuthenticated, HasCRMPermission]
+    crm_module = "unit_blocks"
+    crm_action = "create"
+
+    @transaction.atomic
+    def post(self, request, pk: int):
+        qs = self.scope_queryset(Unit.objects.select_for_update(), "projects", "read")
+        unit = get_object_or_404(qs, pk=pk)
+        if unit.status != Unit.Status.AVAILABLE:
+            return Response({"detail": f"Unit {unit.unit_code} is currently {unit.status}."}, status=status.HTTP_409_CONFLICT)
+        company = self.get_company()
+        block_hours = company.settings.unit_block_hours if company and hasattr(company, "settings") else 48
+        before = {"status": unit.status}
+        unit.status = Unit.Status.BLOCKED
+        unit.blocked_by = request.user
+        unit.block_expires_at = timezone.now() + timezone.timedelta(hours=block_hours)
+        unit.save(update_fields=["status", "blocked_by", "block_expires_at", "updated_at"])
+        log_audit(request, "unit_blocks", "block", "Unit", unit.id, before=before, after={"status": unit.status})
+        return Response(UnitSerializer(unit).data)
+
+
+class UnitReleaseActionView(TenantScopedMixin, APIView):
+    permission_classes = [IsAuthenticated, HasCRMPermission]
+    crm_module = "unit_blocks"
+    crm_action = "update"
+
+    @transaction.atomic
+    def post(self, request, pk: int):
+        qs = self.scope_queryset(Unit.objects.select_for_update(), "projects", "read")
+        unit = get_object_or_404(qs, pk=pk)
+        before = {"status": unit.status}
+        unit.status = Unit.Status.AVAILABLE
+        unit.blocked_by = None
+        unit.block_expires_at = None
+        unit.save(update_fields=["status", "blocked_by", "block_expires_at", "updated_at"])
+        log_audit(request, "unit_blocks", "release", "Unit", unit.id, before=before, after={"status": unit.status})
+        return Response(UnitSerializer(unit).data)
+
+
+class BookingListCreateView(TenantScopedMixin, generics.ListCreateAPIView):
+    serializer_class = BookingSerializer
+    permission_classes = [IsAuthenticated, HasCRMPermission]
+    crm_module = "bookings"
+
+    def get_queryset(self):
+        return self.scope_queryset(Booking.objects.select_related("unit", "lead", "created_by", "approved_by"), "bookings", "read")
+
+    @transaction.atomic
+    def perform_create(self, serializer):
+        company = self.get_company()
+        unit = serializer.validated_data["unit"]
+        if unit.company_id != company.id:
+            raise serializers.ValidationError({"unit": "Unit belongs to another company."})
+        if unit.status not in {Unit.Status.AVAILABLE, Unit.Status.BLOCKED}:
+            raise serializers.ValidationError({"unit": f"Unit {unit.unit_code} is not available for booking."})
+        booking = serializer.save(
+            company=company,
+            created_by=self.request.user,
+            status=Booking.Status.PENDING_APPROVAL,
+        )
+        log_audit(request=self.request, module="bookings", action="create", entity_type="Booking", entity_id=booking.id, after={"status": booking.status})
+
+
+class BookingDecisionView(TenantScopedMixin, APIView):
+    permission_classes = [IsAuthenticated, IsCompanyAdminOrManager]
+
+    @transaction.atomic
+    def post(self, request, pk: int):
+        company = self.get_company()
+        booking = get_object_or_404(Booking.objects.select_for_update(), pk=pk, company=company)
+        decision = (request.data.get("decision") or "").lower()
+        if decision not in {"approve", "reject"}:
+            return Response({"detail": "Decision must be 'approve' or 'reject'."}, status=status.HTTP_400_BAD_REQUEST)
+
+        before_status = booking.status
+        unit = Unit.objects.select_for_update().get(pk=booking.unit_id)
+
+        if decision == "approve":
+            booking.status = Booking.Status.BOOKED
+            booking.approved_by = request.user
+            booking.approved_at = timezone.now()
+            unit.status = Unit.Status.BOOKED
+            unit.block_expires_at = None
+        else:
+            reason = (request.data.get("reason") or "").strip()
+            if not reason:
+                return Response({"detail": "Rejection reason is required."}, status=status.HTTP_400_BAD_REQUEST)
+            booking.status = Booking.Status.REJECTED
+            unit.status = Unit.Status.AVAILABLE
+            unit.blocked_by = None
+            unit.block_expires_at = None
+
+        booking.save(update_fields=["status", "approved_by", "approved_at", "updated_at"])
+        unit.save(update_fields=["status", "blocked_by", "block_expires_at", "updated_at"])
+        log_audit(request, "bookings", decision, "Booking", booking.id, before={"status": before_status}, after={"status": booking.status})
+        return Response(BookingSerializer(booking).data)
+
+
+class PaymentRecordListCreateView(TenantScopedMixin, generics.ListCreateAPIView):
+    serializer_class = PaymentRecordSerializer
+    permission_classes = [IsAuthenticated, HasCRMPermission]
+    crm_module = "payments"
+
+    def get_queryset(self):
+        return self.scope_queryset(PaymentRecord.objects.select_related("booking", "recorded_by"), "payments", "read")
+
+    @transaction.atomic
+    def perform_create(self, serializer):
+        company = self.get_company()
+        booking = serializer.validated_data["booking"]
+        if booking.company_id != company.id:
+            raise serializers.ValidationError({"booking": "Booking belongs to another company."})
+        payment = serializer.save(company=company, recorded_by=self.request.user)
+        booking.amount_paid_paise = (booking.amount_paid_paise or 0) + payment.amount_paise
+        booking.save(update_fields=["amount_paid_paise", "updated_at"])
+        log_audit(self.request, "payments", "create", "PaymentRecord", payment.id, after={"amount_paise": payment.amount_paise})
+
+
+class CancellationRefundListCreateView(TenantScopedMixin, generics.ListCreateAPIView):
+    serializer_class = CancellationRefundSerializer
+    permission_classes = [IsAuthenticated, HasCRMPermission]
+    crm_module = "refunds"
+
+    def get_queryset(self):
+        return self.scope_queryset(CancellationRefund.objects.select_related("booking", "booking__unit"), "refunds", "read")
+
+    @transaction.atomic
+    def perform_create(self, serializer):
+        company = self.get_company()
+        booking = serializer.validated_data["booking"]
+        if booking.company_id != company.id:
+            raise serializers.ValidationError({"booking": "Booking belongs to another company."})
+        refund = serializer.save(company=company)
+        booking.status = Booking.Status.CANCELLATION_REQUESTED
+        booking.save(update_fields=["status", "updated_at"])
+        log_audit(self.request, "refunds", "request", "CancellationRefund", refund.id, after={"net_refund_paise": refund.net_refund_paise})
+
+
+class CancellationRefundDecisionView(TenantScopedMixin, APIView):
+    permission_classes = [IsAuthenticated, IsCompanyAdminOrManager]
+
+    @transaction.atomic
+    def post(self, request, pk: int):
+        company = self.get_company()
+        refund = get_object_or_404(CancellationRefund.objects.select_for_update(), pk=pk, company=company)
+        decision = (request.data.get("decision") or "").lower()
+        reason = (request.data.get("reason") or "").strip()
+        if not reason:
+            return Response({"detail": "Reason is required for cancellation decision."}, status=status.HTTP_400_BAD_REQUEST)
+        if decision not in {"approve", "reject"}:
+            return Response({"detail": "Decision must be 'approve' or 'reject'."}, status=status.HTTP_400_BAD_REQUEST)
+
+        booking = Booking.objects.select_for_update().get(pk=refund.booking_id)
+        unit = Unit.objects.select_for_update().get(pk=booking.unit_id)
+
+        if decision == "approve":
+            refund.status = CancellationRefund.Status.REFUND_PENDING
+            refund.approved_by = request.user
+            refund.reason = reason
+            # Reverses only this booking's commission flag
+            refund.commission_reversed = bool(booking.partner_id)
+            booking.status = Booking.Status.CANCELLED
+            unit.status = Unit.Status.AVAILABLE
+            unit.blocked_by = None
+            unit.block_expires_at = None
+            unit.save(update_fields=["status", "blocked_by", "block_expires_at", "updated_at"])
+        else:
+            refund.status = CancellationRefund.Status.REJECTED
+            refund.reason = reason
+            booking.status = Booking.Status.BOOKED
+
+        refund.save(update_fields=["status", "approved_by", "reason", "commission_reversed", "updated_at"])
+        booking.save(update_fields=["status", "updated_at"])
+        log_audit(
+            request,
+            "refunds",
+            decision,
+            "CancellationRefund",
+            refund.id,
+            after={"status": refund.status, "booking_id": booking.id, "commission_reversed": refund.commission_reversed},
+        )
+        return Response(CancellationRefundSerializer(refund, context={"request": request}).data)
+
+
+class BookingDocumentListCreateView(TenantScopedMixin, generics.ListCreateAPIView):
+    serializer_class = BookingDocumentSerializer
+    permission_classes = [IsAuthenticated, HasCRMPermission]
+    crm_module = "bookings"
+
+    def get_queryset(self):
+        return self.scope_queryset(BookingDocument.objects.select_related("booking", "uploaded_by"), "bookings", "read")
+
+    def perform_create(self, serializer):
+        company = self.get_company()
+        booking = serializer.validated_data["booking"]
+        if booking.company_id != company.id:
+            raise serializers.ValidationError({"booking": "Booking belongs to another company."})
+        doc = serializer.save(company=company, uploaded_by=self.request.user)
+        log_audit(self.request, "bookings", "upload_doc", "BookingDocument", doc.id, after={"file_name": doc.file_name})

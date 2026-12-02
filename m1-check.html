@@ -1,0 +1,596 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CRM v2 — Module 1 &amp; Backend Check</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="min-h-screen bg-slate-50 text-slate-900 antialiased">
+  <div class="max-w-6xl mx-auto px-4 py-6 space-y-6">
+    <!-- Top Header & Base URL -->
+    <header class="rounded-xl border border-slate-200 bg-white p-4 sm:p-5 shadow-sm flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+      <div>
+        <div class="flex items-center gap-2">
+          <span class="inline-block h-2.5 w-2.5 rounded-full bg-emerald-500"></span>
+          <h1 class="text-lg font-semibold text-slate-900">Real Estate CRM v2 · Module 1 &amp; Backend Check</h1>
+        </div>
+        <p class="text-xs text-slate-500 mt-1">
+          Standalone HTML client for Auth, 2FA, Setup/Reset, Settings, RBAC, Audit Logs, Superset Embed &amp; Marketplace Webhook.
+        </p>
+      </div>
+
+      <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+        <label for="baseUrlInput" class="text-xs font-medium text-slate-600 shrink-0">API Base URL:</label>
+        <input
+          id="baseUrlInput"
+          type="text"
+          value="http://127.0.0.1:8000"
+          class="rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-slate-900"
+        />
+        <button
+          id="clearSessionBtn"
+          type="button"
+          class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+        >
+          Clear Token
+        </button>
+      </div>
+    </header>
+
+    <!-- Active Session Banner -->
+    <section id="sessionBanner" class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
+      <div class="text-xs text-slate-600">
+        <span class="font-semibold text-slate-900">Session:</span>
+        <span id="sessionStatusText">Not signed in (JWT token empty)</span>
+      </div>
+      <div class="flex items-center gap-2 text-xs">
+        <span class="text-slate-500">Access JWT:</span>
+        <code id="tokenPreview" class="rounded bg-slate-100 px-2 py-0.5 text-slate-700 max-w-[220px] truncate">none</code>
+      </div>
+    </section>
+
+    <!-- Main Grid: Left = Auth & 2FA, Right = M1 Backend Check -->
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <!-- Left Column: Auth Flows + Authenticator TOTP -->
+      <div class="lg:col-span-5 space-y-6">
+        <section class="rounded-xl border border-slate-200 bg-white p-4 sm:p-5 shadow-sm space-y-4">
+          <div class="flex flex-wrap gap-1.5 border-b border-slate-100 pb-3">
+            <button data-tab="login" class="tab-btn rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white cursor-pointer">
+              Login &amp; 2FA
+            </button>
+            <button data-tab="signup" class="tab-btn rounded-lg bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-200 cursor-pointer">
+              Company Signup
+            </button>
+            <button data-tab="setup" class="tab-btn rounded-lg bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-200 cursor-pointer">
+              24h Setup
+            </button>
+            <button data-tab="reset" class="tab-btn rounded-lg bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-200 cursor-pointer">
+              30m Reset
+            </button>
+          </div>
+
+          <div id="authAlert" class="hidden rounded-lg p-3 text-xs"></div>
+
+          <!-- Login Form -->
+          <form id="panel-login" class="tab-panel space-y-3">
+            <div>
+              <label class="block text-xs font-medium text-slate-700 mb-1">Email</label>
+              <input id="loginEmail" type="email" required placeholder="admin@skyline.test"
+                class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-slate-900" />
+            </div>
+            <div>
+              <label class="block text-xs font-medium text-slate-700 mb-1">Password</label>
+              <input id="loginPassword" type="password" required placeholder="••••••••••••"
+                class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-slate-900" />
+            </div>
+            <div id="totpBox" class="hidden">
+              <label class="block text-xs font-medium text-amber-800 mb-1">Authenticator 6-Digit Code (TOTP)</label>
+              <input id="loginTotp" type="text" maxlength="6" placeholder="123456"
+                class="w-full rounded-lg border border-amber-300 bg-amber-50/50 px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-amber-600" />
+            </div>
+            <button type="submit"
+              class="w-full rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 cursor-pointer">
+              Sign In
+            </button>
+          </form>
+
+          <!-- Company Signup Form -->
+          <form id="panel-signup" class="tab-panel hidden space-y-3">
+            <div>
+              <label class="block text-xs font-medium text-slate-700 mb-1">Company Name</label>
+              <input id="signupCompany" type="text" required placeholder="Skyline Builders"
+                class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label class="block text-xs font-medium text-slate-700 mb-1">RERA Number</label>
+                <input id="signupRera" type="text" placeholder="TN/01/Building/0001/2026"
+                  class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+              </div>
+              <div>
+                <label class="block text-xs font-medium text-slate-700 mb-1">GSTIN</label>
+                <input id="signupGstin" type="text" maxlength="15" placeholder="33AABCS1234F1Z5"
+                  class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+              </div>
+            </div>
+            <div>
+              <label class="block text-xs font-medium text-slate-700 mb-1">Admin Full Name</label>
+              <input id="signupAdminName" type="text" required placeholder="Rishi Admin"
+                class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label class="block text-xs font-medium text-slate-700 mb-1">Admin Email</label>
+                <input id="signupEmail" type="email" required placeholder="admin@skyline.test"
+                  class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+              </div>
+              <div>
+                <label class="block text-xs font-medium text-slate-700 mb-1">Phone (+91 / 10-digit)</label>
+                <input id="signupPhone" type="text" placeholder="9876543210"
+                  class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+              </div>
+            </div>
+            <div>
+              <label class="block text-xs font-medium text-slate-700 mb-1">Password (min 8 chars)</label>
+              <input id="signupPassword" type="password" minlength="8" required placeholder="StrongPassword123!"
+                class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+            </div>
+            <button type="submit"
+              class="w-full rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 cursor-pointer">
+              Create Company &amp; Bootstrap RBAC
+            </button>
+          </form>
+
+          <!-- 24h Setup Link Form -->
+          <form id="panel-setup" class="tab-panel hidden space-y-3">
+            <div>
+              <label class="block text-xs font-medium text-slate-700 mb-1">Setup Token (24h)</label>
+              <input id="setupToken" type="text" required placeholder="Paste setup_token from invited user"
+                class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono" />
+            </div>
+            <div>
+              <label class="block text-xs font-medium text-slate-700 mb-1">Set Password</label>
+              <input id="setupPassword" type="password" minlength="8" required placeholder="ExecPassword123!"
+                class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+            </div>
+            <button type="submit"
+              class="w-full rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 cursor-pointer">
+              Complete Account Setup
+            </button>
+          </form>
+
+          <!-- 30m Password Reset Form -->
+          <div id="panel-reset" class="tab-panel hidden space-y-4">
+            <form id="resetRequestForm" class="space-y-2.5">
+              <label class="block text-xs font-medium text-slate-700">Request 30m Reset Token</label>
+              <div class="flex gap-2">
+                <input id="resetEmail" type="email" required placeholder="user@skyline.test"
+                  class="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                <button type="submit"
+                  class="rounded-lg border border-slate-300 bg-slate-100 px-3 py-2 text-xs font-medium text-slate-800 hover:bg-slate-200 cursor-pointer">
+                  Send Reset
+                </button>
+              </div>
+            </form>
+
+            <form id="resetConfirmForm" class="space-y-2.5 border-t border-slate-100 pt-3">
+              <label class="block text-xs font-medium text-slate-700">Confirm Reset with Token</label>
+              <input id="resetToken" type="text" required placeholder="Reset token"
+                class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono" />
+              <input id="resetNewPassword" type="password" minlength="8" required placeholder="New password (min 8 chars)"
+                class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+              <button type="submit"
+                class="w-full rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 cursor-pointer">
+                Reset Password
+              </button>
+            </form>
+          </div>
+        </section>
+
+        <!-- Authenticator TOTP Card -->
+        <section class="rounded-xl border border-slate-200 bg-white p-4 sm:p-5 shadow-sm space-y-3">
+          <div class="flex items-center justify-between">
+            <h2 class="text-sm font-semibold text-slate-900">Authenticator App (TOTP 2FA)</h2>
+            <div class="flex gap-1.5">
+              <button id="totpProvisionBtn" type="button"
+                class="rounded-md border border-slate-300 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 cursor-pointer">
+                Provision QR
+              </button>
+              <button id="totpDisableBtn" type="button"
+                class="rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-medium text-rose-700 hover:bg-rose-100 cursor-pointer">
+                Disable
+              </button>
+            </div>
+          </div>
+
+          <div id="totpDetails" class="hidden space-y-2.5 text-xs">
+            <div class="flex items-center gap-3">
+              <img id="totpQrImg" alt="TOTP QR" class="h-24 w-24 rounded border border-slate-200 bg-white p-1" />
+              <div class="space-y-1 min-w-0 flex-1">
+                <p class="text-slate-500">Secret Key:</p>
+                <code id="totpSecretCode" class="block rounded bg-slate-100 px-2 py-1 text-slate-800 break-all"></code>
+              </div>
+            </div>
+            <div class="flex gap-2">
+              <input id="totpVerifyCode" type="text" maxlength="6" placeholder="6-digit code from app"
+                class="flex-1 rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-mono" />
+              <button id="totpEnableBtn" type="button"
+                class="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 cursor-pointer">
+                Verify &amp; Enable
+              </button>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- Right Column: M1 Backend Check Suite + Raw JSON Inspector -->
+      <div class="lg:col-span-7 space-y-6">
+        <section class="rounded-xl border border-slate-200 bg-white p-4 sm:p-5 shadow-sm space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 class="text-base font-semibold text-slate-900">M1 Backend Check</h2>
+              <p class="text-xs text-slate-500">
+                Runs live checks against Module 1 endpoints and displays status codes, latency, and JSON responses.
+              </p>
+            </div>
+            <button id="runM1CheckBtn" type="button"
+              class="rounded-lg bg-sky-700 px-4 py-2 text-sm font-medium text-white hover:bg-sky-800 cursor-pointer">
+              Run M1 Backend Check
+            </button>
+          </div>
+
+          <div class="flex flex-col sm:flex-row sm:items-center gap-2.5 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">
+            <label class="inline-flex items-center gap-2 text-slate-700 cursor-pointer shrink-0">
+              <input id="checkWebhookToggle" type="checkbox" class="rounded border-slate-300" />
+              <span>Test POST /api/v1/webhooks/marketplace/</span>
+            </label>
+            <input id="webhookSigInput" type="text" placeholder="X-Webhook-Signature (optional)"
+              class="flex-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs" />
+          </div>
+
+          <div id="checkSummary" class="hidden text-xs text-slate-600"></div>
+          <div id="checkResultsList" class="divide-y divide-slate-100 rounded-lg border border-slate-200 overflow-hidden">
+            <div class="p-4 text-xs text-slate-400">
+              Sign in (or create a company) and click <strong>Run M1 Backend Check</strong> to test all Module 1 endpoints.
+            </div>
+          </div>
+        </section>
+
+        <section class="rounded-xl border border-slate-200 bg-white p-4 sm:p-5 shadow-sm space-y-2">
+          <div class="flex items-center justify-between">
+            <h3 class="text-sm font-semibold text-slate-900">Selected Endpoint Response</h3>
+            <span id="selectedEndpointLabel" class="text-xs font-mono text-slate-500">—</span>
+          </div>
+          <pre id="jsonInspector" class="rounded-lg bg-slate-950 text-slate-100 p-3.5 text-xs overflow-x-auto max-h-80">Click any check row above to inspect its JSON payload.</pre>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const SESSION_KEY = "crm_m1_html_session";
+
+    function getState() {
+      try {
+        return JSON.parse(localStorage.getItem(SESSION_KEY)) || {
+          baseUrl: "http://127.0.0.1:8000",
+          access: "",
+          refresh: "",
+          user: null,
+        };
+      } catch {
+        return { baseUrl: "http://127.0.0.1:8000", access: "", refresh: "", user: null };
+      }
+    }
+
+    let state = getState();
+
+    function saveState() {
+      localStorage.setItem(SESSION_KEY, JSON.stringify(state));
+      renderSession();
+    }
+
+    function renderSession() {
+      document.getElementById("baseUrlInput").value = state.baseUrl || "http://127.0.0.1:8000";
+      const statusEl = document.getElementById("sessionStatusText");
+      const tokenEl = document.getElementById("tokenPreview");
+
+      if (state.access) {
+        const u = state.user || {};
+        statusEl.textContent = `Authenticated as ${u.email || "user"} (${u.role || "member"}) · Company #${u.company_id ?? "—"}`;
+        tokenEl.textContent = state.access;
+      } else {
+        statusEl.textContent = "Not signed in (JWT token empty)";
+        tokenEl.textContent = "none";
+      }
+    }
+
+    function showAuthAlert(msg, isError = false) {
+      const el = document.getElementById("authAlert");
+      el.textContent = msg;
+      el.className = `rounded-lg p-3 text-xs block ${
+        isError
+          ? "bg-rose-50 text-rose-800 border border-rose-200"
+          : "bg-emerald-50 text-emerald-800 border border-emerald-200"
+      }`;
+    }
+
+    async function apiCall(path, { method = "GET", body = null, headers = {}, auth = true } = {}) {
+      const base = (document.getElementById("baseUrlInput").value || "http://127.0.0.1:8000").trim().replace(/\/+$/, "");
+      state.baseUrl = base;
+      localStorage.setItem(SESSION_KEY, JSON.stringify(state));
+
+      const reqHeaders = { Accept: "application/json", ...headers };
+      if (body !== null && body !== undefined) reqHeaders["Content-Type"] = "application/json";
+      if (auth && state.access) reqHeaders["Authorization"] = `Bearer ${state.access}`;
+
+      const t0 = performance.now();
+      const res = await fetch(`${base}${path}`, {
+        method,
+        headers: reqHeaders,
+        body: body !== null && body !== undefined ? JSON.stringify(body) : undefined,
+      });
+      const latencyMs = Math.round(performance.now() - t0);
+      let data = null;
+      const text = await res.text();
+      if (text) {
+        try { data = JSON.parse(text); } catch { data = { raw: text }; }
+      }
+      return { ok: res.ok, status: res.status, latencyMs, data };
+    }
+
+    // Tabs
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const tab = btn.dataset.tab;
+        document.querySelectorAll(".tab-btn").forEach((b) => {
+          b.className = "tab-btn rounded-lg bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-200 cursor-pointer";
+        });
+        btn.className = "tab-btn rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white cursor-pointer";
+        document.querySelectorAll(".tab-panel").forEach((p) => p.classList.add("hidden"));
+        document.getElementById(`panel-${tab}`).classList.remove("hidden");
+        document.getElementById("authAlert").classList.add("hidden");
+      });
+    });
+
+    document.getElementById("clearSessionBtn").addEventListener("click", () => {
+      state.access = "";
+      state.refresh = "";
+      state.user = null;
+      saveState();
+      showAuthAlert("Cleared stored JWT token.");
+    });
+
+    // Login + 2FA
+    document.getElementById("panel-login").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const email = document.getElementById("loginEmail").value.trim();
+      const password = document.getElementById("loginPassword").value;
+      const totp_code = document.getElementById("loginTotp").value.trim();
+      const body = { email, password };
+      if (totp_code) body.totp_code = totp_code;
+
+      const res = await apiCall("/api/v1/auth/login/", { method: "POST", body, auth: false });
+      if (res.status === 202 || res.data?.requires_totp) {
+        document.getElementById("totpBox").classList.remove("hidden");
+        showAuthAlert("Authenticator 2FA required: enter your 6-digit code and sign in again.");
+        return;
+      }
+      if (!res.ok) {
+        showAuthAlert(res.data?.detail || "Login failed.", true);
+        return;
+      }
+      state.access = res.data.access;
+      state.refresh = res.data.refresh || "";
+      state.user = res.data.user || null;
+      document.getElementById("totpBox").classList.add("hidden");
+      document.getElementById("loginTotp").value = "";
+      saveState();
+      showAuthAlert(`Signed in as ${res.data.user?.email || email}`);
+    });
+
+    // Company Signup
+    document.getElementById("panel-signup").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const body = {
+        company_name: document.getElementById("signupCompany").value.trim(),
+        rera_number: document.getElementById("signupRera").value.trim(),
+        gstin: document.getElementById("signupGstin").value.trim(),
+        admin_full_name: document.getElementById("signupAdminName").value.trim(),
+        email: document.getElementById("signupEmail").value.trim(),
+        phone: document.getElementById("signupPhone").value.trim(),
+        password: document.getElementById("signupPassword").value,
+      };
+      const res = await apiCall("/api/v1/auth/company/signup/", { method: "POST", body, auth: false });
+      if (!res.ok) {
+        showAuthAlert(typeof res.data === "object" ? JSON.stringify(res.data) : "Signup failed.", true);
+        return;
+      }
+      state.access = res.data.access;
+      state.refresh = res.data.refresh || "";
+      state.user = res.data.user || null;
+      saveState();
+      showAuthAlert(`Company "${body.company_name}" created and signed in.`);
+    });
+
+    // 24h Setup
+    document.getElementById("panel-setup").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const res = await apiCall("/api/v1/auth/setup/complete/", {
+        method: "POST",
+        auth: false,
+        body: {
+          token: document.getElementById("setupToken").value.trim(),
+          password: document.getElementById("setupPassword").value,
+        },
+      });
+      if (!res.ok) {
+        showAuthAlert(res.data?.detail || "Setup completion failed.", true);
+        return;
+      }
+      state.access = res.data.access;
+      state.refresh = res.data.refresh || "";
+      state.user = res.data.user || null;
+      saveState();
+      showAuthAlert("Account setup complete and signed in.");
+    });
+
+    // 30m Reset Request & Confirm
+    document.getElementById("resetRequestForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const res = await apiCall("/api/v1/auth/password-reset/request/", {
+        method: "POST",
+        auth: false,
+        body: { email: document.getElementById("resetEmail").value.trim() },
+      });
+      if (!res.ok) {
+        showAuthAlert(res.data?.detail || "Reset request failed.", true);
+        return;
+      }
+      if (res.data?.debug_reset_token) {
+        document.getElementById("resetToken").value = res.data.debug_reset_token;
+      }
+      showAuthAlert(res.data?.detail || "Reset token generated.");
+    });
+
+    document.getElementById("resetConfirmForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const res = await apiCall("/api/v1/auth/password-reset/confirm/", {
+        method: "POST",
+        auth: false,
+        body: {
+          token: document.getElementById("resetToken").value.trim(),
+          new_password: document.getElementById("resetNewPassword").value,
+        },
+      });
+      if (!res.ok) {
+        showAuthAlert(res.data?.detail || "Password reset failed.", true);
+        return;
+      }
+      showAuthAlert("Password updated successfully.");
+    });
+
+    // Authenticator TOTP
+    document.getElementById("totpProvisionBtn").addEventListener("click", async () => {
+      const res = await apiCall("/api/v1/auth/authenticator/");
+      if (!res.ok) {
+        showAuthAlert(res.data?.detail || "Failed to provision TOTP (are you signed in?).", true);
+        return;
+      }
+      document.getElementById("totpDetails").classList.remove("hidden");
+      document.getElementById("totpSecretCode").textContent = res.data.secret || "";
+      if (res.data.qr_data_url) {
+        document.getElementById("totpQrImg").src = res.data.qr_data_url;
+      }
+    });
+
+    document.getElementById("totpEnableBtn").addEventListener("click", async () => {
+      const code = document.getElementById("totpVerifyCode").value.trim();
+      const res = await apiCall("/api/v1/auth/authenticator/", { method: "POST", body: { code } });
+      if (!res.ok) {
+        showAuthAlert(res.data?.detail || "Invalid TOTP code.", true);
+        return;
+      }
+      if (state.user) state.user.totp_enabled = true;
+      saveState();
+      showAuthAlert("Authenticator TOTP enabled.");
+    });
+
+    document.getElementById("totpDisableBtn").addEventListener("click", async () => {
+      const res = await apiCall("/api/v1/auth/authenticator/", { method: "DELETE" });
+      if (!res.ok) {
+        showAuthAlert(res.data?.detail || "Failed to disable TOTP.", true);
+        return;
+      }
+      if (state.user) state.user.totp_enabled = false;
+      saveState();
+      showAuthAlert("Authenticator TOTP disabled.");
+    });
+
+    // M1 Backend Check Runner
+    document.getElementById("runM1CheckBtn").addEventListener("click", async () => {
+      const listEl = document.getElementById("checkResultsList");
+      const summaryEl = document.getElementById("checkSummary");
+      listEl.innerHTML = `<div class="p-4 text-xs text-slate-500">Running M1 backend checks...</div>`;
+      summaryEl.classList.add("hidden");
+
+      const checks = [
+        { label: "Profile / JWT", path: "/api/v1/auth/me/", method: "GET" },
+        { label: "Company", path: "/api/v1/company/", method: "GET" },
+        { label: "Subscription", path: "/api/v1/subscription/", method: "GET" },
+        { label: "Company Settings", path: "/api/v1/settings/", method: "GET" },
+        { label: "RBAC Roles", path: "/api/v1/roles/", method: "GET" },
+        { label: "Teams", path: "/api/v1/teams/", method: "GET" },
+        { label: "Users", path: "/api/v1/users/", method: "GET" },
+        { label: "Audit Logs", path: "/api/v1/audit-logs/", method: "GET" },
+        { label: "Superset Embed", path: "/api/v1/dashboard/superset-embed/", method: "GET" },
+      ];
+
+      if (document.getElementById("checkWebhookToggle").checked) {
+        const sig = document.getElementById("webhookSigInput").value.trim();
+        checks.push({
+          label: "Marketplace Webhook",
+          path: "/api/v1/webhooks/marketplace/",
+          method: "POST",
+          auth: false,
+          headers: sig ? { "X-Webhook-Signature": sig } : {},
+          body: {
+            source: "html-m1-check",
+            external_lead_id: `ext-${Date.now()}`,
+            lead_name: "M1 Check Lead",
+            phone: "9876543210",
+            email: "m1check@example.com",
+            project_code: "PRJ-01",
+            notes: "HTML M1 Backend Check",
+          },
+        });
+      }
+
+      const items = [];
+      for (const c of checks) {
+        const res = await apiCall(c.path, {
+          method: c.method,
+          body: c.body || null,
+          headers: c.headers || {},
+          auth: c.auth !== false,
+        });
+        items.push({ ...c, ...res });
+      }
+
+      const passed = items.filter((i) => i.ok).length;
+      summaryEl.textContent = `Check complete: ${passed} / ${items.length} endpoints returned 2xx.`;
+      summaryEl.className = "block text-xs font-medium text-slate-700";
+
+      listEl.innerHTML = "";
+      items.forEach((item, idx) => {
+        const row = document.createElement("button");
+        row.type = "button";
+        row.className = "w-full text-left p-3 bg-white hover:bg-slate-50 flex items-center justify-between gap-3 cursor-pointer";
+        row.innerHTML = `
+          <div class="min-w-0">
+            <div class="text-sm font-medium text-slate-900">${item.label}</div>
+            <div class="text-xs font-mono text-slate-500 truncate">${item.method} ${item.path}</div>
+          </div>
+          <div class="flex items-center gap-2 shrink-0 text-xs">
+            <span class="rounded-full px-2 py-0.5 font-medium ${
+              item.ok
+                ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                : "bg-rose-50 text-rose-700 border border-rose-200"
+            }">HTTP ${item.status}</span>
+            <span class="text-slate-400">${item.latencyMs}ms</span>
+          </div>
+        `;
+        row.addEventListener("click", () => {
+          document.getElementById("selectedEndpointLabel").textContent = `${item.method} ${item.path} (${item.status})`;
+          document.getElementById("jsonInspector").textContent = JSON.stringify(item.data, null, 2);
+        });
+        listEl.appendChild(row);
+        if (idx === 0) row.click();
+      });
+    });
+
+    renderSession();
+  </script>
+</body>
+</html>
